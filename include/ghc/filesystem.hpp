@@ -28,10 +28,18 @@
 #ifndef GHC_FILESYSTEM_H
 #define GHC_FILESYSTEM_H
 
+
+
+#ifdef GHC_OS_CUSTOM
+#define GHC_OS_DETECTED
+#endif
+
+#ifndef GHC_OS_CUSTOM
 // #define BSD manifest constant only in
 // sys/param.h
 #ifndef _WIN32
 #include <sys/param.h>
+#endif
 #endif
 
 #ifndef GHC_OS_DETECTED
@@ -132,6 +140,7 @@
 
 #ifdef GHC_EXPAND_IMPL
 
+#ifndef GHC_OS_CUSTOM
 #ifdef GHC_OS_WINDOWS
 #include <windows.h>
 // additional includes
@@ -168,6 +177,7 @@
 #endif
 #ifdef GHC_OS_APPLE
 #include <Availability.h>
+#endif
 #endif
 
 #if defined(__cpp_impl_three_way_comparison) && defined(__has_include)
@@ -1936,6 +1946,17 @@ GHC_INLINE std::string systemErrorText(ErrorNumber code = 0)
 #endif
 }
 
+#ifdef GHC_OS_CUSTOM
+GHC_INLINE void create_symlink(const path& target_name, const path& new_symlink, bool,
+					std::error_code& ec)
+{
+    detail::custom::create_symlink(target_name, new_symlink, false, ec);
+}
+GHC_INLINE void create_hardlink(const path& target_name, const path& new_hardlink, std::error_code& ec)
+{
+    detail::custom::create_hardlink(target_name, new_hardlink, ec);
+}
+#else
 #ifdef GHC_OS_WINDOWS
 using CreateSymbolicLinkW_fp = BOOLEAN(WINAPI*)(LPCWSTR, LPCWSTR, DWORD);
 using CreateHardLinkW_fp = BOOLEAN(WINAPI*)(LPCWSTR, LPCWSTR, LPSECURITY_ATTRIBUTES);
@@ -2031,10 +2052,14 @@ GHC_INLINE void create_hardlink(const path& target_name, const path& new_hardlin
 }
 #endif
 #endif
+#endif
 
 template <typename T>
 GHC_INLINE file_status file_status_from_st_mode(T mode)
 {
+#ifdef GHC_OS_CUSTOM
+return detail::custom::file_status_from_st_mode(mode);
+#else
 #ifdef GHC_OS_WINDOWS
     file_type ft = file_type::unknown;
     if ((mode & _S_IFDIR) == _S_IFDIR) {
@@ -2073,6 +2098,7 @@ GHC_INLINE file_status file_status_from_st_mode(T mode)
     }
     perms prms = static_cast<perms>(mode & 0xfff);
     return file_status(ft, prms);
+#endif
 #endif
 }
 
@@ -2198,6 +2224,9 @@ GHC_INLINE std::unique_ptr<REPARSE_DATA_BUFFER, free_deleter<REPARSE_DATA_BUFFER
 
 GHC_INLINE path resolveSymlink(const path& p, std::error_code& ec)
 {
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::resolveSymlink(p, ec);
+#else
 #ifdef GHC_OS_WINDOWS
     path result;
     auto reparseData = detail::getReparseData(p, ec);
@@ -2244,6 +2273,7 @@ GHC_INLINE path resolveSymlink(const path& p, std::error_code& ec)
         bufferSize *= 2;
     }
     return path();
+#endif
 #endif
 }
 
@@ -2337,15 +2367,22 @@ GHC_INLINE file_status status_from_INFO(const path& p, const INFO* info, std::er
 
 GHC_INLINE bool is_not_found_error(std::error_code& ec)
 {
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::is_not_found_error(ec);
+#else
 #ifdef GHC_OS_WINDOWS
     return ec.value() == ERROR_FILE_NOT_FOUND || ec.value() == ERROR_PATH_NOT_FOUND || ec.value() == ERROR_INVALID_NAME;
 #else
     return ec.value() == ENOENT || ec.value() == ENOTDIR;
 #endif
+#endif
 }
 
 GHC_INLINE file_status symlink_status_ex(const path& p, std::error_code& ec, uintmax_t* sz = nullptr, uintmax_t* nhl = nullptr, file_time_type* lwt = nullptr) noexcept
 {
+#ifdef GHC_OS_CUSTOM
+    return detail::custom_symlink_status_ex(p, ec, sz, nhl, lwt);
+#else
 #ifdef GHC_OS_WINDOWS
     file_status fs;
     WIN32_FILE_ATTRIBUTE_DATA attr;
@@ -2380,11 +2417,15 @@ GHC_INLINE file_status symlink_status_ex(const path& p, std::error_code& ec, uin
     }
     return file_status(file_type::none);
 #endif
+#endif
 }
 
 GHC_INLINE file_status status_ex(const path& p, std::error_code& ec, file_status* sls = nullptr, uintmax_t* sz = nullptr, uintmax_t* nhl = nullptr, file_time_type* lwt = nullptr, int recurse_count = 0) noexcept
 {
     ec.clear();
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::status_ex(p, ec, sls, sz, nhl, lwt, recurse_count);
+#else
 #ifdef GHC_OS_WINDOWS
     if (sls) {
         *sls = file_status();
@@ -2482,6 +2523,7 @@ GHC_INLINE file_status status_ex(const path& p, std::error_code& ec, file_status
         }
         return file_status(file_type::none);
     }
+#endif
 #endif
 }
 
@@ -3120,6 +3162,9 @@ GHC_INLINE void path::handle_prefixes()
 
 GHC_INLINE path::string_type::size_type path::root_name_length() const noexcept
 {
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::path_root_name_length();
+#else
 #ifdef GHC_OS_WINDOWS
     if (_path.length() >= _prefixLength + 2 && std::toupper(static_cast<unsigned char>(_path[_prefixLength])) >= 'A' && std::toupper(static_cast<unsigned char>(_path[_prefixLength])) <= 'Z' && _path[_prefixLength + 1] == ':') {
         return 2;
@@ -3135,6 +3180,7 @@ GHC_INLINE path::string_type::size_type path::root_name_length() const noexcept
         }
     }
     return 0;
+#endif
 }
 
 GHC_INLINE path path::root_name() const
@@ -3727,6 +3773,9 @@ GHC_INLINE path absolute(const path& p)
 GHC_INLINE path absolute(const path& p, std::error_code& ec)
 {
     ec.clear();
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::absolute(p, ec);
+#else
 #ifdef GHC_OS_WINDOWS
     if (p.empty()) {
         return absolute(current_path(ec), ec) / "";
@@ -3770,6 +3819,7 @@ GHC_INLINE path absolute(const path& p, std::error_code& ec)
     }
     ec = detail::make_system_error();
     return path();
+#endif
 #endif
 }
 
@@ -3984,6 +4034,10 @@ GHC_INLINE bool copy_file(const path& from, const path& to, std::error_code& ec)
 
 GHC_INLINE bool copy_file(const path& from, const path& to, copy_options options, std::error_code& ec) noexcept
 {
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::copy_file(from, to, options, ec);
+#else
+
     std::error_code tecf, tect;
     auto sf = status(from, tecf);
     auto st = status(to, tect);
@@ -4085,6 +4139,7 @@ GHC_INLINE bool copy_file(const path& from, const path& to, copy_options options
     ::close(in);
     ::close(out);
     return true;
+#endif
 #endif
 }
 
@@ -4195,6 +4250,9 @@ GHC_INLINE bool create_directory(const path& p, const path& attributes)
 
 GHC_INLINE bool create_directory(const path& p, const path& attributes, std::error_code& ec) noexcept
 {
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::create_directory(p, attributes, ec);
+#else
     std::error_code tec;
     ec.clear();
     auto fs = status(p, tec);
@@ -4234,6 +4292,7 @@ GHC_INLINE bool create_directory(const path& p, const path& attributes, std::err
     }
 #endif
     return true;
+#endif
 }
 
 #ifdef GHC_WITH_EXCEPTIONS
@@ -4301,6 +4360,9 @@ GHC_INLINE path current_path()
 GHC_INLINE path current_path(std::error_code& ec)
 {
     ec.clear();
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::current_path(ec);
+#else
 #ifdef GHC_OS_WINDOWS
     DWORD pathlen = ::GetCurrentDirectoryW(0, 0);
     std::unique_ptr<wchar_t[]> buffer(new wchar_t[size_t(pathlen) + 1]);
@@ -4325,6 +4387,7 @@ GHC_INLINE path current_path(std::error_code& ec)
     }
     return path(buffer.get());
 #endif
+#endif
 }
 
 #ifdef GHC_WITH_EXCEPTIONS
@@ -4341,6 +4404,9 @@ GHC_INLINE void current_path(const path& p)
 GHC_INLINE void current_path(const path& p, std::error_code& ec) noexcept
 {
     ec.clear();
+#ifdef GHC_OS_CUSTOM
+    detail::custom::current_path(p, ec);
+#else
 #ifdef GHC_OS_WINDOWS
     if (!::SetCurrentDirectoryW(GHC_NATIVEWP(p))) {
         ec = detail::make_system_error();
@@ -4349,6 +4415,7 @@ GHC_INLINE void current_path(const path& p, std::error_code& ec) noexcept
     if (::chdir(p.string().c_str()) == -1) {
         ec = detail::make_system_error();
     }
+#endif
 #endif
 }
 
@@ -4388,6 +4455,9 @@ GHC_INLINE bool equivalent(const path& p1, const path& p2)
 GHC_INLINE bool equivalent(const path& p1, const path& p2, std::error_code& ec) noexcept
 {
     ec.clear();
+    #ifdef GHC_OS_CUSTOM
+    return detail::custom::equivalent(p1, p2, ec);
+    #else
 #ifdef GHC_OS_WINDOWS
     detail::unique_handle file1(::CreateFileW(GHC_NATIVEWP(p1), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0));
     auto e1 = ::GetLastError();
@@ -4429,6 +4499,7 @@ GHC_INLINE bool equivalent(const path& p1, const path& p2, std::error_code& ec) 
     }
     return s1.st_dev == s2.st_dev && s1.st_ino == s2.st_ino;
 #endif
+#endif
 }
 
 #ifdef GHC_WITH_EXCEPTIONS
@@ -4446,6 +4517,9 @@ GHC_INLINE uintmax_t file_size(const path& p)
 GHC_INLINE uintmax_t file_size(const path& p, std::error_code& ec) noexcept
 {
     ec.clear();
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::file_size(p, ec);
+#else
 #ifdef GHC_OS_WINDOWS
     uintmax_t result = static_cast<uintmax_t>(-1);
     detail::status_ex(p, ec, nullptr, &result);
@@ -4457,6 +4531,7 @@ GHC_INLINE uintmax_t file_size(const path& p, std::error_code& ec) noexcept
         return static_cast<uintmax_t>(-1);
     }
     return static_cast<uintmax_t>(fileStat.st_size);
+#endif
 #endif
 }
 
@@ -4476,6 +4551,9 @@ GHC_INLINE uintmax_t hard_link_count(const path& p)
 GHC_INLINE uintmax_t hard_link_count(const path& p, std::error_code& ec) noexcept
 {
     ec.clear();
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::hard_link_count(p, ec);
+#else
 #ifdef GHC_OS_WINDOWS
     uintmax_t result = static_cast<uintmax_t>(-1);
     detail::unique_handle file(::CreateFileW(GHC_NATIVEWP(p), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0));
@@ -4499,6 +4577,7 @@ GHC_INLINE uintmax_t hard_link_count(const path& p, std::error_code& ec) noexcep
         ec = detail::make_error_code(detail::portable_error::not_found);
     }
     return ec ? static_cast<uintmax_t>(-1) : result;
+#endif
 #endif
 }
 #endif
@@ -4706,6 +4785,9 @@ GHC_INLINE void last_write_time(const path& p, file_time_type new_time)
 
 GHC_INLINE void last_write_time(const path& p, file_time_type new_time, std::error_code& ec) noexcept
 {
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::last_write_time(p, new_time, ec);
+#else
     ec.clear();
     auto d = new_time.time_since_epoch();
 #ifdef GHC_OS_WINDOWS
@@ -4753,6 +4835,7 @@ GHC_INLINE void last_write_time(const path& p, file_time_type new_time, std::err
     }
     return;
 #endif
+#endif
 }
 
 #ifdef GHC_WITH_EXCEPTIONS
@@ -4786,6 +4869,9 @@ GHC_INLINE void permissions(const path& p, perms prms, perm_options opts, std::e
             prms = fs.permissions() & ~prms;
         }
     }
+#ifdef GHC_OS_CUSTOM
+    detail::custom::apply_permissions(p,prms,opts, ec);
+#else
 #ifdef GHC_OS_WINDOWS
 #ifdef __GNUC__
     auto oldAttr = GetFileAttributesW(GHC_NATIVEWP(p));
@@ -4814,6 +4900,7 @@ GHC_INLINE void permissions(const path& p, perms prms, perm_options opts, std::e
             ec = detail::make_system_error();
         }
     }
+#endif
 #endif
 }
 
@@ -4893,6 +4980,9 @@ GHC_INLINE bool remove(const path& p)
 GHC_INLINE bool remove(const path& p, std::error_code& ec) noexcept
 {
     ec.clear();
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::remove(p, ec);
+#else
 #ifdef GHC_OS_WINDOWS
 #ifdef GHC_USE_WCHAR_T
     auto cstr = p.c_str();
@@ -4937,6 +5027,7 @@ GHC_INLINE bool remove(const path& p, std::error_code& ec) noexcept
     }
 #endif
     return ec ? false : true;
+#endif
 }
 
 #ifdef GHC_WITH_EXCEPTIONS
@@ -5011,6 +5102,9 @@ GHC_INLINE void rename(const path& from, const path& to)
 GHC_INLINE void rename(const path& from, const path& to, std::error_code& ec) noexcept
 {
     ec.clear();
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::rename(from, to, ec);
+#else
 #ifdef GHC_OS_WINDOWS
     if (from != to) {
         if (!MoveFileExW(GHC_NATIVEWP(from), GHC_NATIVEWP(to), (DWORD)MOVEFILE_REPLACE_EXISTING)) {
@@ -5023,6 +5117,7 @@ GHC_INLINE void rename(const path& from, const path& to, std::error_code& ec) no
             ec = detail::make_system_error();
         }
     }
+#endif
 #endif
 }
 
@@ -5040,6 +5135,9 @@ GHC_INLINE void resize_file(const path& p, uintmax_t size)
 GHC_INLINE void resize_file(const path& p, uintmax_t size, std::error_code& ec) noexcept
 {
     ec.clear();
+#ifdef GHC_OS_CUSTOM
+    detail::custom::resize_file(p, size, ec);
+#else
 #ifdef GHC_OS_WINDOWS
     LARGE_INTEGER lisize;
     lisize.QuadPart = static_cast<LONGLONG>(size);
@@ -5063,6 +5161,7 @@ GHC_INLINE void resize_file(const path& p, uintmax_t size, std::error_code& ec) 
         ec = detail::make_system_error();
     }
 #endif
+#endif
 }
 
 #ifdef GHC_WITH_EXCEPTIONS
@@ -5080,6 +5179,9 @@ GHC_INLINE space_info space(const path& p)
 GHC_INLINE space_info space(const path& p, std::error_code& ec) noexcept
 {
     ec.clear();
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::space(p, ec);
+#else
 #ifdef GHC_OS_WINDOWS
     ULARGE_INTEGER freeBytesAvailableToCaller = {{ 0, 0 }};
     ULARGE_INTEGER totalNumberOfBytes = {{ 0, 0 }};
@@ -5096,6 +5198,7 @@ GHC_INLINE space_info space(const path& p, std::error_code& ec) noexcept
         return {static_cast<uintmax_t>(-1), static_cast<uintmax_t>(-1), static_cast<uintmax_t>(-1)};
     }
     return {static_cast<uintmax_t>(sfs.f_blocks) * static_cast<uintmax_t>(sfs.f_frsize), static_cast<uintmax_t>(sfs.f_bfree) * static_cast<uintmax_t>(sfs.f_frsize), static_cast<uintmax_t>(sfs.f_bavail) * static_cast<uintmax_t>(sfs.f_frsize)};
+#endif
 #endif
 }
 
@@ -5153,6 +5256,9 @@ GHC_INLINE path temp_directory_path()
 GHC_INLINE path temp_directory_path(std::error_code& ec) noexcept
 {
     ec.clear();
+#ifdef GHC_OS_CUSTOM
+    return detail::custom::temp_directory_path(ec);
+#else
 #ifdef GHC_OS_WINDOWS
     wchar_t buffer[512];
     auto rc = GetTempPathW(511, buffer);
@@ -5171,6 +5277,7 @@ GHC_INLINE path temp_directory_path(std::error_code& ec) noexcept
         }
     }
     return path("/tmp");
+#endif
 #endif
 }
 
@@ -5662,6 +5769,7 @@ GHC_INLINE bool directory_entry::operator>=(const directory_entry& rhs) const no
 
 //-----------------------------------------------------------------------------
 // [fs.class.directory_iterator] class directory_iterator
+#ifndef GHC_OS_CUSTOM
 
 #ifdef GHC_OS_WINDOWS
 class directory_iterator::impl
@@ -5854,7 +5962,7 @@ public:
     std::error_code _ec;
 };
 #endif
-
+#endif
 // [fs.dir.itr.members] member functions
 GHC_INLINE directory_iterator::directory_iterator() noexcept
     : _impl(new impl(path(), directory_options::none))
