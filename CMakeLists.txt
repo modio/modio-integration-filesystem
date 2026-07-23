@@ -1,5 +1,5 @@
-cmake_minimum_required(VERSION 3.7.2)
-project(ghcfilesystem VERSION 1.5.16)
+cmake_minimum_required(VERSION 3.20)
+project(ghcfilesystem)
 
 if (POLICY CMP0077)
     cmake_policy(SET CMP0077 NEW)
