@@ -82,6 +82,7 @@ using fstream = ghc::filesystem::fstream;
 #ifndef GHC_FILESYSTEM_FWD_TEST
 #define CATCH_CONFIG_MAIN
 #endif
+#define CATCH_CONFIG_NO_COUNTER
 #include "catch.hpp"
 
 //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -99,7 +100,7 @@ using fstream = ghc::filesystem::fstream;
 //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
 template <typename TP>
-std::time_t to_time_t(TP tp)
+static std::time_t to_time_t(TP tp)
 {
     using namespace std::chrono;
     auto sctp = time_point_cast<system_clock::duration>(tp - TP::clock::now() + system_clock::now());
@@ -107,7 +108,7 @@ std::time_t to_time_t(TP tp)
 }
 
 template <typename TP>
-TP from_time_t(std::time_t t)
+static TP from_time_t(std::time_t t)
 {
     using namespace std::chrono;
     auto sctp = system_clock::from_time_t(t);
@@ -214,7 +215,8 @@ static void generateFile(const fs::path& pathname, int withSize = -1)
 }
 
 #ifdef GHC_OS_WINDOWS
-inline bool isWow64Proc()
+#if !defined(_WIN64) && defined(KEY_WOW64_64KEY)
+static bool isWow64Proc()
 {
     typedef BOOL(WINAPI * IsWow64Process_t)(HANDLE, PBOOL);
     BOOL bIsWow64 = FALSE;
@@ -226,6 +228,7 @@ inline bool isWow64Proc()
     }
     return bIsWow64 == TRUE;
 }
+#endif
 
 static bool is_symlink_creation_supported()
 {
@@ -303,13 +306,13 @@ public:
 };
 
 template <class T, class U>
-bool operator==(TestAllocator<T> const&, TestAllocator<U> const&) noexcept
+static bool operator==(TestAllocator<T> const&, TestAllocator<U> const&) noexcept
 {
     return true;
 }
 
 template <class T, class U>
-bool operator!=(TestAllocator<T> const& x, TestAllocator<U> const& y) noexcept
+static bool operator!=(TestAllocator<T> const& x, TestAllocator<U> const& y) noexcept
 {
     return !(x == y);
 }
@@ -352,11 +355,23 @@ TEST_CASE("fs::detail::toUtf8", "[filesystem][fs.detail.utf8]")
 {
     std::string t;
     CHECK(std::string("\xc3\xa4/\xe2\x82\xac\xf0\x9d\x84\x9e") == fs::detail::toUtf8(std::u16string(u"\u00E4/\u20AC\U0001D11E")));
+    const std::u16string highThenAscii{0xd800, u'A'};
+    const std::u16string lowThenAscii{0xdc00, u'B'};
+    const std::u16string malformedThenPair{0xd800, 0xd834, 0xdd1e, u'C'};
+    const std::u16string pairThenMalformed{0xd834, 0xdd1e, 0xdc00, u'D'};
 #ifdef GHC_RAISE_UNICODE_ERRORS
     CHECK_THROWS_AS(fs::detail::toUtf8(std::u16string(1, 0xd800)), fs::filesystem_error);
+    CHECK_THROWS_AS(fs::detail::toUtf8(highThenAscii), fs::filesystem_error);
+    CHECK_THROWS_AS(fs::detail::toUtf8(lowThenAscii), fs::filesystem_error);
+    CHECK_THROWS_AS(fs::detail::toUtf8(malformedThenPair), fs::filesystem_error);
+    CHECK_THROWS_AS(fs::detail::toUtf8(pairThenMalformed), fs::filesystem_error);
     CHECK_THROWS_AS(fs::detail::appendUTF8(t, 0x200000), fs::filesystem_error);
 #else
     CHECK(std::string("\xEF\xBF\xBD") == fs::detail::toUtf8(std::u16string(1, 0xd800)));
+    CHECK(std::string("\xEF\xBF\xBD" "A") == fs::detail::toUtf8(highThenAscii));
+    CHECK(std::string("\xEF\xBF\xBD" "B") == fs::detail::toUtf8(lowThenAscii));
+    CHECK(std::string("\xEF\xBF\xBD\xF0\x9D\x84\x9E" "C") == fs::detail::toUtf8(malformedThenPair));
+    CHECK(std::string("\xF0\x9D\x84\x9E\xEF\xBF\xBD" "D") == fs::detail::toUtf8(pairThenMalformed));
     fs::detail::appendUTF8(t, 0x200000);
     CHECK(std::string("\xEF\xBF\xBD") == t);
 #endif
@@ -487,6 +502,14 @@ TEST_CASE("fs.path.append - path appends", "[filesystem][path][fs.path.append]")
     CHECK(fs::path("c:") / "" == "c:");
     CHECK(fs::path("c:foo") / "/bar" == "c:/bar");
     CHECK(fs::path("c:foo") / "c:bar" == "c:foo/bar");
+    CHECK(fs::path(R"(\\server)") / "abc" == R"(\\server\abc)");
+    CHECK(fs::path(R"(\\server)") / "" == R"(\\server\)");
+    CHECK(fs::path(R"(\\server\)") / "abc" == R"(\\server\abc)");
+    CHECK(fs::path(R"(\\server\share)") / "abc" == R"(\\server\share\abc)");
+    CHECK(fs::path(R"(\\server)") / R"(\abc)" == R"(\\server\abc)");
+    CHECK(fs::path("c:") / "abc" == "c:abc");
+    CHECK(fs::path(R"(c:\)") / "abc" == R"(c:\abc)");
+    CHECK(fs::path(R"(\rooted)") / "abc" == R"(\rooted\abc)");
 #else
     CHECK(fs::path("foo") / "" == "foo/");
     CHECK(fs::path("foo") / "/bar" == "/bar");
@@ -790,6 +813,9 @@ TEST_CASE("fs.path.decompose - path decomposition", "[filesystem][path][fs.path.
     CHECK(fs::path("C:/foo").filename() == "foo");
     CHECK(fs::path("C:\\foo").filename() == "foo");
     CHECK(fs::path("C:foo").filename() == "foo");
+    CHECK(fs::path("t:est.txt").filename() == "est.txt");
+#else
+    CHECK(fs::path("t:est.txt").filename() == "t:est.txt");
 #endif
 
     // stem()
@@ -807,6 +833,13 @@ TEST_CASE("fs.path.decompose - path decomposition", "[filesystem][path][fs.path.
     CHECK(fs::path("/foo/.profile").stem() == ".profile");
     CHECK(fs::path(".bar").stem() == ".bar");
     CHECK(fs::path("..bar").stem() == ".");
+#ifdef GHC_OS_WINDOWS
+    CHECK(fs::path("t:est.txt").stem() == "est");
+#else
+    CHECK(fs::path("t:est.txt").stem() == "t:est");
+#endif
+    CHECK(fs::path("/foo/.").stem() == ".");
+    CHECK(fs::path("/foo/..").stem() == "..");
 
     // extension()
     CHECK(fs::path("/foo/bar.txt").extension() == ".txt");
@@ -814,6 +847,9 @@ TEST_CASE("fs.path.decompose - path decomposition", "[filesystem][path][fs.path.
     CHECK(fs::path("/foo/.profile").extension() == "");
     CHECK(fs::path(".bar").extension() == "");
     CHECK(fs::path("..bar").extension() == ".bar");
+    CHECK(fs::path("t:est.txt").extension() == ".txt");
+    CHECK(fs::path("/foo/.").extension() == "");
+    CHECK(fs::path("/foo/..").extension() == "");
 
     if (has_host_root_name_support()) {
         // //host-based root-names
@@ -940,16 +976,29 @@ TEST_CASE("fs.path.gen - path generation", "[filesystem][path][fs.path.gen]")
     CHECK(fs::path("ab/cd/ef/../../qw").lexically_normal() == "ab/qw");
     CHECK(fs::path("a/b/../../../c").lexically_normal() == "../c");
     CHECK(fs::path("../").lexically_normal() == "..");
+    CHECK(fs::path("./../foo/../bar").lexically_normal() == "../bar");
+    CHECK(fs::path("./../foo/../../bar").lexically_normal() == "../../bar");
+    CHECK(fs::path("../../foo/../bar").lexically_normal() == "../../bar");
 #ifdef GHC_OS_WINDOWS
     CHECK(fs::path("\\/\\///\\/").lexically_normal() == "/");
     CHECK(fs::path("a/b/..\\//..///\\/../c\\\\/").lexically_normal() == "../c/");
     CHECK(fs::path("..a/b/..\\//..///\\/../c\\\\/").lexically_normal() == "../c/");
     CHECK(fs::path("..\\").lexically_normal() == "..");
+    CHECK(fs::path("//?/UNC/::1/c$/foo").lexically_normal() == R"(\\?\UNC\::1\c$\foo)");
+    CHECK(fs::path(R"(\\?\UNC\a::1\c$\foo)").lexically_normal() == R"(\\?\UNC\a::1\c$\foo)");
+    CHECK(fs::path(R"(\\?\UNC\fe80::1\c$\foo)").lexically_normal() == R"(\\?\UNC\fe80::1\c$\foo)");
+    CHECK(fs::path(R"(\\?\UNC\server\share\foo)").lexically_normal() == R"(\\?\UNC\server\share\foo)");
+    CHECK(fs::path(R"(\\server\share\foo)").lexically_normal() == R"(\\server\share\foo)");
+    CHECK(fs::path(R"(C:foo\..\bar)").lexically_normal() == R"(C:bar)");
 #endif
 
     // lexically_relative()
     CHECK(fs::path("/a/d").lexically_relative("/a/b/c") == "../../d");
     CHECK(fs::path("/a/b/c").lexically_relative("/a/d") == "../b/c");
+    CHECK(fs::path("/a/b/c").lexically_relative("/a/b/c/d/..") == ".");
+    CHECK(fs::path("/a/b/c/").lexically_relative("/a/b/c/d/..") == ".");
+    CHECK(fs::path("").lexically_relative("/a/..") == "");
+    CHECK(fs::path("").lexically_relative("a/..") == ".");
     CHECK(fs::path("a/b/c").lexically_relative("a") == "b/c");
     CHECK(fs::path("a/b/c").lexically_relative("a/b/c/x/y") == "../..");
     CHECK(fs::path("a/b/c").lexically_relative("a/b/c") == ".");
@@ -1197,9 +1246,16 @@ TEST_CASE("fs.class.filesystem_error - class filesystem_error", "[filesystem][fi
     CHECK(!std::string(fse.what()).empty());
     CHECK(fse.path1() == "foo/bar");
     CHECK(fse.path2() == "some/other");
+#if defined(GHC_OS_WINDOWS) && !defined(USE_STD_FS) && !defined(GHC_FILESYSTEM_FWD_TEST)
+    CHECK_FALSE(fs::detail::systemErrorText(ERROR_FILE_NOT_FOUND).empty());
+    const DWORD unknownError = 0xffffffffu;
+    const auto unknownErrorText = fs::detail::systemErrorText(unknownError);
+    CHECK_FALSE(unknownErrorText.empty());
+    CHECK(unknownErrorText.find(std::to_string(unknownError)) != std::string::npos);
+#endif
 }
 
-constexpr fs::perms constExprOwnerAll()
+static constexpr fs::perms constExprOwnerAll()
 {
     return fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec;
 }
@@ -1377,6 +1433,161 @@ TEST_CASE("fs.dir.entry - class directory_entry", "[filesystem][directory_entry]
     CHECK(!(d2 != d2));
     CHECK(d1 == d1);
     CHECK(!(d1 == d2));
+    if(is_symlink_creation_supported()) {
+        fs::create_symlink(t.path() / "nonexistent", t.path() / "broken");
+        for (auto d3 : fs::directory_iterator(t.path())) {
+            CHECK_NOTHROW(d3.symlink_status());
+            CHECK_NOTHROW(d3.status());
+            CHECK_NOTHROW(d3.refresh());
+        }
+        fs::directory_entry entry(t.path() / "broken");
+        CHECK_NOTHROW(entry.refresh());
+    }
+}
+
+TEST_CASE("fs.dir.entry - symlink status cache", "[filesystem][directory_entry][fs.dir.entry]")
+{
+    TemporaryDirectory t;
+    const fs::path dir = t.path() / "dir";
+    const fs::path file = t.path() / "file";
+    const fs::path missing = t.path() / "missing";
+    REQUIRE(fs::create_directory(dir));
+
+    auto iter = fs::directory_iterator(t.path());
+    REQUIRE(iter != fs::directory_iterator());
+    fs::directory_entry entry = *iter;
+    REQUIRE(entry.symlink_status().type() == fs::file_type::directory);
+
+    generateFile(file);
+    std::error_code ec = std::make_error_code(std::errc::invalid_argument);
+    entry.assign(file, ec);
+    CHECK(!ec);
+    CHECK(entry.symlink_status(ec).type() == fs::file_type::regular);
+    CHECK(!ec);
+    CHECK(entry.symlink_status().type() == fs::file_type::regular);
+
+    CHECK_NOTHROW(entry.assign(dir));
+    CHECK(entry.symlink_status().type() == fs::file_type::directory);
+
+    ec = std::make_error_code(std::errc::invalid_argument);
+    entry.assign(missing, ec);
+    CHECK(ec);
+    CHECK(entry.symlink_status(ec).type() == fs::file_type::not_found);
+    CHECK(ec);
+    CHECK(entry.file_size(ec) == static_cast<uintmax_t>(-1));
+    CHECK(ec);
+    CHECK(entry.last_write_time(ec) == (fs::file_time_type::min)());
+    CHECK(ec);
+    CHECK(entry.hard_link_count(ec) == static_cast<uintmax_t>(-1));
+    CHECK(ec);
+#ifndef USE_STD_FS
+    CHECK_THROWS_AS(entry.assign(missing), fs::filesystem_error);
+#endif
+    CHECK_NOTHROW(entry.assign(file));
+    CHECK(entry.symlink_status().type() == fs::file_type::regular);
+
+    if (is_symlink_creation_supported()) {
+        const fs::path link = t.path() / "link";
+        const fs::path dangling = t.path() / "dangling";
+        REQUIRE_NOTHROW(fs::create_symlink(file, link));
+        entry.assign(link, ec);
+        CHECK(!ec);
+        CHECK(entry.symlink_status(ec).type() == fs::file_type::symlink);
+        CHECK(!ec);
+        CHECK(entry.status(ec).type() == fs::file_type::regular);
+        CHECK(!ec);
+        CHECK(entry.file_size() == fs::file_size(file));
+        CHECK(fs::file_size(link) == fs::file_size(file));
+
+        REQUIRE_NOTHROW(fs::create_symlink(missing, dangling));
+        entry.assign(dangling, ec);
+        CHECK(entry.symlink_status(ec).type() == fs::file_type::symlink);
+        CHECK(!ec);
+        CHECK(entry.status(ec).type() == fs::file_type::not_found);
+        CHECK(ec);
+        CHECK(entry.file_size(ec) == static_cast<uintmax_t>(-1));
+        CHECK(ec);
+        CHECK_NOTHROW(entry.assign(file));
+        CHECK(entry.symlink_status().type() == fs::file_type::regular);
+    }
+}
+
+TEST_CASE("fs.dir.entry - update cached symlink status", "[filesystem][directory_entry][fs.dir.entry]")
+{
+    TemporaryDirectory t;
+    std::error_code ec;
+    fs::create_directory(t.path() / "directory");
+    auto entry = *fs::directory_iterator(t.path());
+    REQUIRE(entry.symlink_status().type() == fs::file_type::directory);
+    generateFile(t.path() / "file");
+
+    SECTION("refresh with error code")
+    {
+        fs::remove(entry.path());
+        generateFile(entry.path());
+        entry.refresh(ec);
+    }
+    SECTION("refresh with exceptions")
+    {
+        fs::remove(entry.path());
+        generateFile(entry.path());
+        entry.refresh();
+    }
+    SECTION("assign")
+    {
+        entry.assign(t.path() / "file", ec);
+    }
+    SECTION("replace filename")
+    {
+        entry.replace_filename("file", ec);
+    }
+    REQUIRE(!ec);
+    CHECK(entry.status().type() == fs::file_type::regular);
+    CHECK(entry.symlink_status().type() == fs::file_type::regular);
+    CHECK(entry.symlink_status(ec).type() == fs::file_type::regular);
+    CHECK(!ec);
+    CHECK(entry.symlink_status().permissions() == fs::symlink_status(entry.path()).permissions());
+}
+
+TEST_CASE("fs.dir.entry - update cached symlink and errors", "[filesystem][directory_entry][fs.dir.entry]")
+{
+    if (is_symlink_creation_supported()) {
+        TemporaryDirectory t;
+        std::error_code ec;
+        generateFile(t.path() / "file");
+        fs::create_symlink(t.path() / "file", t.path() / "link");
+        fs::directory_entry entry(t.path() / "link");
+        REQUIRE(entry.is_symlink());
+        CHECK(entry.status().type() == fs::file_type::regular);
+        CHECK_NOTHROW(entry.refresh());
+        CHECK(entry.symlink_status().type() == fs::file_type::symlink);
+        SECTION("assign a non-symlink and refresh a removed link")
+        {
+            entry.assign(t.path() / "file", ec);
+            REQUIRE(!ec);
+            CHECK(entry.symlink_status().type() == fs::file_type::regular);
+            CHECK(!entry.is_symlink());
+            entry.assign(t.path() / "link");
+            REQUIRE(entry.is_symlink());
+#if defined(GHC_OS_WINDOWS) && !defined(USE_STD_FS)
+            fs::remove(t.path() / "link");
+            CHECK_THROWS_AS(entry.refresh(), fs::filesystem_error);
+            entry.refresh(ec);
+            CHECK(ec);
+            CHECK(entry.symlink_status(ec).type() == fs::file_type::not_found);
+            CHECK(ec);
+#endif
+        }
+        SECTION("refresh a dangling link")
+        {
+            fs::remove(t.path() / "file");
+            CHECK_NOTHROW(entry.refresh());
+            CHECK(entry.symlink_status().type() == fs::file_type::symlink);
+            CHECK(entry.symlink_status(ec).type() == fs::file_type::symlink);
+            CHECK(!ec);
+            CHECK(entry.is_symlink());
+        }
+    }
 }
 
 TEST_CASE("fs.class.directory_iterator - class directory_iterator", "[filesystem][directory_iterator][fs.class.directory_iterator]")
@@ -1627,6 +1838,21 @@ TEST_CASE("fs.class.rec.dir.itr - class recursive_directory_iterator", "[filesys
         }
         CHECK(os.str() == "d2/b,d2/ds1,d2/ds2,");
     }
+    if (is_symlink_creation_supported()) {
+        TemporaryDirectory t(TempOpt::change_path);
+        generateFile("regular");
+        fs::create_symlink("self", "self");
+        std::multiset<std::string> result;
+        REQUIRE_NOTHROW([&]() {
+            for (const auto& de : fs::recursive_directory_iterator(".")) {
+                result.insert(de.path().generic_string());
+            }
+        }());
+        CHECK(result.size() == 2);
+        CHECK(result.count("./regular") == 1);
+        CHECK(result.count("./self") == 1);
+        CHECK(fs::remove("self"));
+    }
 }
 
 TEST_CASE("fs.op.absolute - absolute", "[filesystem][operations][fs.op.absolute]")
@@ -1766,8 +1992,11 @@ TEST_CASE("fs.op.copy_file - copy_file", "[filesystem][operations][fs.op.copy_fi
     CHECK(fs::file_size("foo") == fs::file_size("bar"));
     CHECK(fs::copy_file("foo", "bar2", ec));
     CHECK(!ec);
-    std::this_thread::sleep_for(std::chrono::seconds(1));
     generateFile("foo2", 200);
+    const auto copyTime = fs::file_time_type(std::chrono::seconds(1445401800));
+    fs::last_write_time("foo", copyTime);
+    fs::last_write_time("bar", copyTime + std::chrono::milliseconds(100));
+    fs::last_write_time("foo2", copyTime + std::chrono::milliseconds(200));
     CHECK(fs::copy_file("foo2", "bar", fs::copy_options::update_existing));
     CHECK(fs::file_size("bar") == 200);
     CHECK(!fs::copy_file("foo", "bar", fs::copy_options::update_existing));
@@ -1778,6 +2007,41 @@ TEST_CASE("fs.op.copy_file - copy_file", "[filesystem][operations][fs.op.copy_fi
     CHECK_NOTHROW(fs::copy_file("foobar", "foobar2", ec));
     CHECK(ec);
     CHECK(!fs::exists("foobar"));
+    CHECK(!fs::exists("foobar2"));
+
+    fs::create_directory("source_dir");
+    CHECK_FALSE(fs::copy_file("source_dir", "dir_copy", ec));
+    CHECK(ec);
+    CHECK_FALSE(fs::exists("dir_copy"));
+    CHECK_THROWS_AS(fs::copy_file("source_dir", "dir_copy"), fs::filesystem_error);
+    CHECK_FALSE(fs::exists("dir_copy"));
+
+#if !defined(GHC_OS_WINDOWS) && !defined(GHC_OS_WEB)
+    REQUIRE(::mkfifo("source_fifo", 0644) == 0);
+    CHECK_FALSE(fs::copy_file("source_fifo", "fifo_copy", ec));
+    CHECK(ec);
+    CHECK_FALSE(fs::exists("fifo_copy"));
+    CHECK_THROWS_AS(fs::copy_file("source_fifo", "fifo_copy"), fs::filesystem_error);
+    CHECK_FALSE(fs::exists("fifo_copy"));
+#endif
+
+    fs::path file1("temp1.txt");
+    fs::path file2("temp2.txt");
+    generateFile(file1, 200);
+    generateFile(file2, 200);
+    auto allWrite = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
+    CHECK_NOTHROW(fs::permissions(file1, allWrite, fs::perm_options::remove));
+    CHECK((fs::status(file1).permissions() & fs::perms::owner_write) != fs::perms::owner_write);
+    CHECK_NOTHROW(fs::permissions(file2, allWrite, fs::perm_options::add));
+    CHECK((fs::status(file2).permissions() & fs::perms::owner_write) == fs::perms::owner_write);
+    fs::copy_file(file1, file2, fs::copy_options::overwrite_existing);
+    CHECK((fs::status(file2).permissions() & fs::perms::owner_write) != fs::perms::owner_write);
+    CHECK_NOTHROW(fs::permissions(file1, allWrite, fs::perm_options::add));
+    CHECK_NOTHROW(fs::permissions(file2, allWrite, fs::perm_options::add));
+
+    ec = std::make_error_code(std::errc::invalid_argument);
+    CHECK(fs::copy_file("foo", "bar3", ec));
+    CHECK(!ec);
 }
 
 TEST_CASE("fs.op.copy_symlink - copy_symlink", "[filesystem][operations][fs.op.copy_symlink]")
@@ -1982,6 +2246,17 @@ TEST_CASE("fs.op.equivalent - equivalent", "[filesystem][operations][fs.op.equiv
         CHECK(fs::equivalent("foo", "foo2"));
         CHECK(fs::equivalent("foo", "foo2", ec));
         CHECK(!ec);
+    }
+    fs::create_hard_link("foo", "foo-hard-link");
+    CHECK(fs::equivalent("foo", "foo-hard-link"));
+    generateFile("foo-hard-link", 4321);
+    CHECK(fs::file_size("foo") == 4321);
+    CHECK(fs::equivalent("foo", "foo-hard-link"));
+    std::error_code mutationEc(42, std::system_category());
+    CHECK(fs::equivalent("foo", "foo-hard-link", mutationEc));
+    CHECK(!mutationEc);
+    if (is_symlink_creation_supported()) {
+        CHECK(fs::equivalent("foo", "foo2"));
     }
 #ifdef TEST_LWG_2937_BEHAVIOUR
     INFO("This test expects LWG #2937 result conformance.");
@@ -2479,6 +2754,30 @@ TEST_CASE("fs.op.last_write_time - last_write_time", "[filesystem][operations][f
     CHECK_NOTHROW(fs::last_write_time("foo", nt, ec));
     CHECK(std::abs(std::chrono::duration_cast<std::chrono::seconds>(fs::last_write_time("foo") - nt).count()) < 1);
     CHECK(!ec);
+    const auto preciseTime = nt + std::chrono::milliseconds(123);
+    CHECK_NOTHROW(fs::last_write_time("foo", preciseTime, ec));
+    REQUIRE(!ec);
+    CHECK(std::abs(std::chrono::duration_cast<std::chrono::nanoseconds>(fs::last_write_time("foo") - preciseTime).count()) < 1000000);
+    const fs::directory_entry preciseEntry("foo");
+    CHECK(std::abs(std::chrono::duration_cast<std::chrono::nanoseconds>(preciseEntry.last_write_time() - preciseTime).count()) < 1000000);
+    if (is_symlink_creation_supported()) {
+#if !defined(GHC_OS_WINDOWS) && !defined(GHC_OS_WEB)
+        struct ::stat linkStatBefore;
+        REQUIRE(::lstat("foo2", &linkStatBefore) == 0);
+#endif
+        nt = timeFromString("2015-10-21T04:28:00");
+        CHECK_NOTHROW(fs::last_write_time("foo2", nt));
+        CHECK(std::abs(std::chrono::duration_cast<std::chrono::seconds>(fs::last_write_time("foo") - nt).count()) < 1);
+        nt = timeFromString("2015-10-21T04:27:00");
+        CHECK_NOTHROW(fs::last_write_time("foo2", nt, ec));
+        CHECK(!ec);
+        CHECK(std::abs(std::chrono::duration_cast<std::chrono::seconds>(fs::last_write_time("foo") - nt).count()) < 1);
+#if !defined(GHC_OS_WINDOWS) && !defined(GHC_OS_WEB)
+        struct ::stat linkStatAfter;
+        REQUIRE(::lstat("foo2", &linkStatAfter) == 0);
+        CHECK(linkStatAfter.st_mtime == linkStatBefore.st_mtime);
+#endif
+    }
     CHECK_THROWS_AS(fs::last_write_time("bar", nt), fs::filesystem_error);
     CHECK_NOTHROW(fs::last_write_time("bar", nt, ec));
     CHECK(ec);
@@ -2802,6 +3101,24 @@ TEST_CASE("fs.op.weakly_canonical - weakly_canonical", "[filesystem][operations]
         CHECK(fs::weakly_canonical(rel / "d1/../f0") == dir / "f0");
         CHECK(fs::weakly_canonical(rel / "d1/../f1") == dir / "f1");
         CHECK(fs::weakly_canonical(rel / "d1/../f1/../f2") == dir / "f2");
+
+        std::error_code ec(42, std::system_category());
+        CHECK(fs::weakly_canonical(dir / "missing/child", ec) == dir / "missing/child");
+        CHECK(!ec);
+
+        const auto invalid = dir / std::string(1024, 'x');
+        std::error_code lookupError;
+        CHECK_FALSE(fs::exists(invalid, lookupError));
+#ifndef GHC_OS_WINDOWS
+        REQUIRE(lookupError);
+#endif
+        if (lookupError) {
+            CHECK(fs::weakly_canonical(invalid, ec).empty());
+            CHECK(ec == lookupError);
+#ifdef GHC_WITH_EXCEPTIONS
+            CHECK_THROWS_AS(fs::weakly_canonical(invalid), fs::filesystem_error);
+#endif
+        }
     }
 }
 
@@ -2885,6 +3202,14 @@ TEST_CASE("Windows: path namespace handling", "[filesystem][path][fs.path.win.na
         auto p2 = fs::canonical(p, ec);
         CHECK(!ec);
         CHECK(p2 == p);
+
+        auto p3 = fs::canonical(R"(\\.\UNC\localhost\c$\Windows)", ec);
+        CHECK(!ec);
+        CHECK(p3 == p);
+
+        auto p4 = fs::canonical(R"(\\?\UNC\localhost\c$\Windows)", ec);
+        CHECK(!ec);
+        CHECK(p4 == p);
     }
     
     struct TestInfo
